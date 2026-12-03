@@ -66,6 +66,13 @@ PY
 }
 
 # ── Detecção do ambiente ──────────────────────────────────────────────────────
+# Driver NVIDIA atualizado pelo apt sem reboot: kernel com uma versão, libs com outra.
+nvidia_needs_reboot() {
+  command -v nvidia-smi >/dev/null 2>&1 || return 1
+  local out; out="$(nvidia-smi -L 2>&1 || true)"   # sai != 0 nesse caso; não deixar o pipefail engolir
+  [[ "$out" == *"Driver/library version mismatch"* ]]
+}
+
 detect_gpu() {  # nvidia | amd | none
   if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
     echo nvidia

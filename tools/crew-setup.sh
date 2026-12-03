@@ -95,7 +95,11 @@ if [ "$REBUILD" -eq 1 ]; then CACHED_WHEEL=""; fi
 if [ "$STT" = gpu ]; then
   BLOCK=()
   if [ "$(detect_gpu)" != nvidia ]; then
-    BLOCK+=("perfil STT=gpu, mas não há GPU NVIDIA ativa (nvidia-smi)")
+    if nvidia_needs_reboot; then
+      BLOCK+=("driver NVIDIA atualizado sem reboot (nvidia-smi: Driver/library version mismatch): reinicie a máquina")
+    else
+      BLOCK+=("perfil STT=gpu, mas não há GPU NVIDIA ativa (nvidia-smi)")
+    fi
   fi
   if [ -z "$CUDA_TAG" ]; then
     BLOCK+=("falta o CUDA toolkit (nvcc): sudo apt install nvidia-cuda-toolkit")
@@ -238,62 +242,31 @@ step_ldconfig() {
   fi
 }
 
-# ── 4. LD_PRELOAD no systemd ──────────────────────────────────────────────────
+# ── 4. Sem LD_PRELOAD no systemd ──────────────────────────────────────────────
 step_ld_preload() {
-  echo "▸ [4/7] LD_PRELOAD no systemd..."
-  # O ldconfig funciona no terminal mas o systemd não herda o cache de forma
-  # confiável — o whisper acha a GPU no terminal mas cai pra CPU no unit file.
-  # A solução definitiva é o LD_PRELOAD no override do systemd.
+  echo "▸ [4/7] LD_PRELOAD no systemd (remover)..."
+  # O LD_PRELOAD da libggml-cuda NÃO é mais usado, em nenhum perfil.
   #
-  # Nota: o preload carrega a lib em TODO processo filho (bash, git, node), mas
-  # o impacto é ~50-100 ms no spawn e ~50 MB em RSS (aceitável vs STT em CPU).
-
-  if [ "$STT" != gpu ]; then
-    # Se não é GPU, remover qualquer LD_PRELOAD legado
-    if [ -f "$OVERRIDE_FILE" ] && grep -q 'LD_PRELOAD=.*libggml-cuda' "$OVERRIDE_FILE"; then
-      if [ "$PLAN" -eq 1 ]; then plan "remover LD_PRELOAD de $OVERRIDE_FILE (STT=$STT)"; return 0; fi
-      sudo sed -i '/LD_PRELOAD=.*libggml-cuda/d' "$OVERRIDE_FILE"
-      if ! grep -qvE '^[[:space:]]*(\[Service\])?[[:space:]]*$' "$OVERRIDE_FILE"; then
-        sudo rm -f "$OVERRIDE_FILE"
-        info "override.conf ficou vazio e foi removido"
-      fi
-      sudo systemctl daemon-reload
-      ok "LD_PRELOAD removido (STT=$STT não precisa)"
-    else
-      ok "Sem LD_PRELOAD (STT=$STT)"
+  # Desde o Crew 0.14 o gateway carrega, no mesmo processo, uma cópia própria do
+  # llama.cpp (embeddings sempre ligados), com a ggml dele. O preload põe a ggml
+  # do pywhispercpp no escopo global antes de tudo, o llama do Crew passa a chamar
+  # funções dessa outra ggml e o gateway morre com SEGV no primeiro embedding
+  # (crash loop; reproduzido em 03/12/2026: com preload rc=139, sem preload ok).
+  #
+  # Sem o preload o whisper acha as libs dele (inclusive a libggml-cuda) pelo
+  # cache do ldconfig do passo 3, e cada um fica ligado à sua própria ggml.
+  if [ -f "$OVERRIDE_FILE" ] && grep -q 'LD_PRELOAD=.*libggml' "$OVERRIDE_FILE"; then
+    if [ "$PLAN" -eq 1 ]; then plan "remover LD_PRELOAD de $OVERRIDE_FILE (quebra o Crew 0.14+)"; return 0; fi
+    sudo cp -p "$OVERRIDE_FILE" "$OVERRIDE_FILE.bak-$(date +%Y%m%d%H%M%S)"
+    sudo sed -i '/LD_PRELOAD=.*libggml/d' "$OVERRIDE_FILE"
+    if ! grep -qvE '^[[:space:]]*(\[Service\])?[[:space:]]*$' "$OVERRIDE_FILE"; then
+      sudo rm -f "$OVERRIDE_FILE"
+      info "override.conf ficou vazio e foi removido (cópia .bak ao lado)"
     fi
-    return 0
-  fi
-
-  # STT=gpu: garantir que o LD_PRELOAD está configurado
-  local lib="$STABLE_SITE/libggml-cuda.so.0"
-  if [ ! -f "$lib" ]; then
-    fail "libggml-cuda.so.0 não existe em $STABLE_SITE"
-    return 0
-  fi
-
-  # Verificar se já está configurado com o path correto
-  local current=""
-  if [ -f "$OVERRIDE_FILE" ]; then
-    current="$(grep -oP 'LD_PRELOAD=\K[^"]+' "$OVERRIDE_FILE" 2>/dev/null | head -1 || true)"
-  fi
-
-  if [ "$current" = "$lib" ]; then
-    ok "LD_PRELOAD já configurado: $lib"
-    return 0
-  fi
-
-  if [ "$PLAN" -eq 1 ]; then plan "gravar LD_PRELOAD=$lib em $OVERRIDE_FILE (sudo)"; return 0; fi
-
-  # Criar/atualizar o override
-  sudo mkdir -p "$(dirname "$OVERRIDE_FILE")"
-  printf '[Service]\nEnvironment="LD_PRELOAD=%s"\n' "$lib" | sudo tee "$OVERRIDE_FILE" > /dev/null
-  sudo systemctl daemon-reload
-
-  if [ -n "$current" ] && [ "$current" != "$lib" ]; then
-    ok "LD_PRELOAD atualizado: $current → $lib"
+    sudo systemctl daemon-reload
+    ok "LD_PRELOAD removido (cópia do override em $OVERRIDE_FILE.bak-*)"
   else
-    ok "LD_PRELOAD configurado: $lib"
+    ok "Sem LD_PRELOAD no systemd"
   fi
 }
 
@@ -381,6 +354,8 @@ step_skills() {
 step_restart() {
   echo "▸ [7/7] Reiniciando o Kiro Crew..."
   if [ "$PLAN" -eq 1 ]; then plan "sudo systemctl restart $SERVICE e conferir o STT no log"; return 0; fi
+  # reset-failed: depois de um crash loop o systemd trava o start ("repeated too quickly")
+  sudo systemctl reset-failed "$SERVICE" 2>/dev/null || true
   sudo systemctl restart "$SERVICE"
   info "Aguardando o gateway subir..."
   sleep 5
@@ -402,7 +377,7 @@ step_restart() {
   if echo "$gpu_line" | grep -q "using CUDA0 backend"; then
     ok "STT rodando na GPU (CUDA0)"
   elif echo "$gpu_line" | grep -q "no GPU found"; then
-    fail "STT caiu para CPU ('no GPU found'). Plano B: bash $0 --ld-preload"
+    fail "STT caiu para CPU ('no GPU found'). Conferir: ldconfig -p | grep libggml-cuda e nvidia-smi (driver atualizado sem reboot?)"
   else
     warn "GPU ainda não confirmada: o whisper carrega no 1º áudio. Mande um áudio e rode:"
     info "journalctl -u $SERVICE -n 50 | grep -iE 'CUDA0|no GPU'"

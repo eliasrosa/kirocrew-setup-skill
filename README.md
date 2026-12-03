@@ -68,7 +68,7 @@ perguntar. Para mudar: `--reconfigure`. Para automação sem perguntas: `--yes`.
 | 1/7 | Pacotes extras (Amazon Transcribe, se for o perfil, e os seus em `.data/extras.txt`) |
 | 2/7 | pywhispercpp: na GPU, do wheel com CUDA guardado (compila na 1ª vez, ~10-15 min); na CPU, do PyPI |
 | 3/7 | ldconfig para as libs do whisper, pelo caminho estável `~/.kiro/crew-venv-current` |
-| 4/7 | Garante o `LD_PRELOAD` da libggml-cuda no systemd (GPU); remove quando o STT não é GPU |
+| 4/7 | Remove o `LD_PRELOAD` da libggml do systemd (derruba o Crew 0.14+ com SEGV), com cópia `.bak` |
 | 5/7 | Config do gateway: STT do perfil, TTS nativo (`system` + voz), modelos de LLM em `auto` |
 | 6/7 | Skills vinculadas: clona se faltar, roda o `install.py` e o `check.py` de cada uma |
 | 7/7 | Reinicia o Kiro Crew e confirma o STT na GPU |
@@ -88,6 +88,7 @@ Olha o que o diagnóstico de ambiente não vê:
 - Paths de venv antigo (`crew-venv-<versão>`) que sobraram em systemd, ldconfig, shell e config, e `LD_PRELOAD` legado
 - Crash dumps com stack trace
 - Drift de config: compara o `config.json` com o snapshot da auditoria anterior (`.data/config-baseline.json`, fora do git, segredos mascarados)
+- Padrões trocados no upgrade: lê `kirocrew config defaults` e avisa da chave que o upgrade tirou por ter um padrão antigo, e do valor antigo ainda não confirmado; o snapshot não vê isso quando aconteceu antes da primeira auditoria. Para manter o seu valor: `kirocrew config set <chave> <valor>` e `kirocrew config defaults --keep <chave>`
 
 Rode uma vez com o ambiente saudável para gravar o snapshot. No próximo update, a auditoria mostra exatamente quais chaves mudaram. `--no-save` audita sem atualizar o snapshot; `--since "2 hours ago"` muda a janela do log; `--quiet` só retorna o exit code e envia notificação desktop (útil para automação). Exit 1 quando há problema bloqueante.
 
@@ -145,7 +146,7 @@ crew-setup/
     ├── lib.sh                      # caminhos, detecção do ambiente, perfil, skills vinculadas
     ├── crew-check.sh               # diagnóstico conforme o perfil (só lê)
     ├── crew-setup.sh               # setup/restauração em 7 passos
-    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift)
+    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift, padrões)
     ├── crew.sh                     # wrapper unificado (crew check|setup|audit)
     ├── crew-completion.bash        # autocomplete para bash
     ├── linked-skills.txt           # skills que o setup restaura

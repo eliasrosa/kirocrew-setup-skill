@@ -70,7 +70,10 @@ KNOWN = [
      "trocar para 'auto' ou um id da lista (ver seção Modelos)"),
     (r"LD_PRELOAD cannot be preloaded", "warn",
      "LD_PRELOAD aponta para venv que não existe mais",
-     "rodar crew-setup.sh (o passo 4/7 remove o LD_PRELOAD legado)"),
+     "rodar crew-setup.sh (o passo 4/7 remove o LD_PRELOAD)"),
+    (r"Fatal Python error: Segmentation fault", "fail",
+     "gateway morreu com SEGV (com LD_PRELOAD da libggml: conflito com o llama do Crew 0.14+)",
+     "rodar crew-setup.sh (o passo 4/7 remove o LD_PRELOAD)"),
     (r"no GPU found", "fail",
      "STT caiu para CPU", "conferir o ldconfig e a libggml-cuda (crew-setup.sh passos 2-3)"),
     (r"voice_reply\.provider '([^']+)' was removed", "warn",
@@ -315,32 +318,17 @@ def audit_stale_paths() -> None:
     if env_preload and not Path(env_preload).exists():
         found = True
         warn(f"LD_PRELOAD do shell atual aponta para arquivo inexistente: {env_preload} → `unset LD_PRELOAD` ou abrir terminal novo")
-    # O LD_PRELOAD é NECESSÁRIO para STT=gpu no systemd — o ldconfig não basta.
-    # Só alertar se o path estiver errado (venv antigo), não pela existência.
+    # Qualquer LD_PRELOAD da ggml no override derruba o Crew 0.14+: o llama
+    # vendorizado do Crew passa a chamar a ggml do pywhispercpp e morre com SEGV.
     try:
         override_text = OVERRIDE_FILE.read_text()
     except OSError:
         override_text = ""
     preload_match = re.search(r'LD_PRELOAD=([^\s"]+|"[^"]*")', override_text)
-    if preload_match:
-        preload_path = preload_match.group(1).strip('"')
-        if not Path(preload_path).exists():
-            found = True
-            fail(f"{OVERRIDE_FILE} tem LD_PRELOAD apontando para {preload_path} que não existe → rodar crew-setup.sh (passo 4/7)")
-        elif "crew-venv-" in preload_path:
-            # Aceita tanto o symlink estável (crew-venv-current) quanto o venv atual (crew-venv-X.Y.Z)
-            uses_stable = "crew-venv-current" in preload_path
-            uses_current = current and current in preload_path
-            if not uses_stable and not uses_current:
-                found = True
-                fail(f"{OVERRIDE_FILE} tem LD_PRELOAD apontando para venv antigo: {preload_path} → rodar crew-setup.sh (passo 4/7)")
-            elif not uses_stable and uses_current:
-                # Funciona mas vai quebrar no próximo update
-                found = True
-                warn(f"{OVERRIDE_FILE} usa {current} com versão → vai ficar velho no próximo update; "
-                     "crew-setup.sh grava pelo caminho estável crew-venv-current")
-            # Se usa crew-venv-current, tudo ok
-        # Se existe e é válido, ok — não alertar
+    if preload_match and "libggml" in preload_match.group(1):
+        found = True
+        fail(f"{OVERRIDE_FILE} tem LD_PRELOAD={preload_match.group(1).strip(chr(34))} → derruba o gateway "
+             "(SEGV no embedding do Crew 0.14+); rodar crew-setup.sh (passo 4/7 remove)")
     if not found:
         ok("nenhuma referência a venv antigo")
 
@@ -403,6 +391,57 @@ def audit_drift(cfg: dict, save: bool) -> None:
         info(f"snapshot atualizado em {BASELINE}")
 
 
+# ── 6. Padrões trocados no upgrade (superseded defaults) ─────────────────────
+SUPERSEDED_DRIFT_RE = re.compile(r"^ℹ️\s+(?P<key>[\w.]+) is stored as ")
+SUPERSEDED_ADOPTED_RE = re.compile(
+    r"^ℹ️\s+(?P<key>[\w.]+): stored value (?P<val>\S+) was removed from config.json on upgrade")
+
+
+def _same(stored: object, shown: str) -> bool:
+    try:
+        return float(stored) == float(shown)  # 4 == 4.0
+    except (TypeError, ValueError):
+        return str(stored).lower() == shown.lower()  # False == false
+
+
+def audit_superseded(cfg: dict) -> None:
+    """Pergunta ao Crew (`kirocrew config defaults`) o que o upgrade mexeu.
+
+    O snapshot de drift só vê o que mudou desde a última auditoria; uma chave
+    tirada pelo upgrade antes da primeira auditoria, ou um valor antigo ainda não
+    confirmado, só aparece aqui.
+    """
+    section("Padrões trocados no upgrade (kirocrew config defaults)")
+    if not shutil.which("kirocrew"):
+        warn("kirocrew fora do PATH — pulei")
+        return
+    out = run(["kirocrew", "config", "defaults"])
+    if not out.strip():
+        warn("`kirocrew config defaults` não respondeu — pulei")
+        return
+    flat = flatten(cfg)
+    acked = pending = 0
+    for para in (b.strip() for b in out.split("\n\n")):
+        if para.startswith("✅ acknowledged"):
+            acked += 1
+        elif m := SUPERSEDED_ADOPTED_RE.match(para):
+            key, val = m["key"], m["val"]
+            if key in flat and _same(flat[key], val):
+                continue  # já restaurada
+            pending += 1
+            warn(f"{key}: o upgrade tirou o valor {val} → se era escolha sua: "
+                 f"`kirocrew config set {key} {val}` e `kirocrew config defaults --keep {key}`")
+        elif m := SUPERSEDED_DRIFT_RE.match(para):
+            key = m["key"]
+            pending += 1
+            warn(f"{key} = {flat.get(key)!r} é um padrão antigo não confirmado → "
+                 f"`kirocrew config defaults --keep {key}` (manter) ou `--adopt {key}` (padrão novo)")
+    if acked:
+        info(f"{acked} valor(es) antigo(s) confirmado(s) como escolha (--keep)")
+    if not pending:
+        ok("nada pendente")
+
+
 def notify(title: str, message: str, urgency: str = "normal") -> None:
     """Envia notificação desktop via notify-send (se disponível)."""
     if shutil.which("notify-send"):
@@ -444,6 +483,7 @@ def main() -> int:
     audit_crash_dumps()
     if cfg:
         audit_drift(cfg, save=not args.no_save)
+        audit_superseded(cfg)
 
     if not args.quiet:
         print("\n════════════════════════════════════════════════")

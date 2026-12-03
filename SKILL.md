@@ -82,7 +82,7 @@ trocar o perfil. Falta de `ffmpeg` ou `espeak-ng` vira pendência no resumo fina
 | 1/7 | Pacotes extras: `requirements-transcribe.txt` (perfil `transcribe`) e `.data/extras.txt` do usuário | todos |
 | 2/7 | pywhispercpp: na GPU, do wheel com CUDA guardado (ou compila e guarda); na CPU, do PyPI | `gpu`, `cpu` |
 | 3/7 | ldconfig: registra o site-packages do venv pelo **caminho estável** `<KIROCREW_HOME>-venv-current` | `gpu` |
-| 4/7 | Garante o `LD_PRELOAD` da libggml-cuda no systemd (`gpu`); remove quando STT não é GPU | todos |
+| 4/7 | Remove o `LD_PRELOAD` da libggml do systemd (derruba o Crew 0.14+), com cópia `.bak` | todos |
 | 5/7 | Config do gateway: STT do perfil, TTS nativo (`system` + voz), modelos de LLM em `auto` | todos |
 | 6/7 | Skills vinculadas: clona se faltar, roda o `tools/install.py` e o `tools/check.py` de cada uma | todos |
 | 7/7 | Reinicia o serviço e confirma `using CUDA0 backend` no log do start atual | todos |
@@ -117,6 +117,7 @@ O que é específico de cada skill fica nela (fonte única): o crew-setup só ch
 | Venv antigo | `crew-venv-<versão>` velho em systemd, ldconfig, `.bashrc`, config e agents; `LD_PRELOAD` legado |
 | Crash dumps | dumps com stack trace desde o start |
 | Drift de config | diff do `config.json` contra o snapshot anterior (`.data/config-baseline.json`) |
+| Padrões trocados no upgrade | `kirocrew config defaults`: chave tirada pelo upgrade e valor antigo não confirmado (`--keep` para manter, `--adopt` para o padrão novo) |
 
 5. **Fechar o ciclo (melhoria contínua):**
    - Linha "sem assinatura conhecida" que se repete vira entrada nova em `KNOWN` no `crew-audit.py`.
@@ -144,18 +145,19 @@ do link `<KIROCREW_HOME>-venv-current` a cada update. O setup grava **o link**, 
 com versão, no `/etc/ld.so.conf.d/kirocrew-whisper.conf`. Assim o arquivo não fica velho
 no update e não precisa de `sudo` de novo.
 
-A `libggml.so` do pywhispercpp procura a `libggml-cuda` num diretório temporário do build,
-que some depois da instalação. No terminal o cache do ldconfig encontra a lib, mas o
-systemd **não herda esse cache de forma confiável**: o whisper acha a GPU no terminal e
-cai para a CPU no serviço. Por isso o passo 4/7 grava o `LD_PRELOAD` da libggml-cuda no
-override do systemd — é o caminho padrão, não um plano B.
+O pywhispercpp é compilado com o RUNPATH apontando para a pasta temporária do build, que
+some depois da instalação. Quem acha as libs dele (`libwhisper`, `libggml*`, inclusive a
+`libggml-cuda`) é o cache do ldconfig do passo 3, que vale para o terminal e para o systemd.
 
-Custo do preload: o gateway repassa o ambiente a todo processo filho (bash, git, node,
-MCPs), e cada um carrega a lib CUDA (medido: ~50-100 ms e ~50 MB a mais por processo).
-É aceitável frente a ter o STT na CPU. O passo 4/7 aponta o preload para o **caminho
-estável** (`<KIROCREW_HOME>-venv-current`), então não envelhece no update; se encontrar
-um preload apontando para venv antigo, corrige. Quando o perfil não é `gpu`, o passo 4/7
-remove qualquer `LD_PRELOAD` legado.
+**Não usar `LD_PRELOAD` da libggml-cuda.** Até o 0.13 o setup gravava esse preload no
+override do systemd. Desde o **Crew 0.14** o gateway carrega no mesmo processo uma cópia
+própria do llama.cpp (embeddings sempre ligados), com a ggml dele. O preload põe a ggml do
+pywhispercpp no escopo global antes de tudo, o llama do Crew passa a chamar funções dessa
+outra ggml e o gateway morre com **SEGV no primeiro embedding**, em loop até o systemd
+desistir (`Start request repeated too quickly`). Conferido em 03/12/2026: o embedding do
+Crew com o preload sai com 139, sem ele funciona; STT e embeddings juntos no mesmo processo,
+nas duas ordens, funcionam sem o preload, e cada um fica ligado à sua própria ggml
+(`LD_DEBUG=bindings`). O passo 4/7 agora só remove o preload, guardando uma cópia `.bak`.
 
 Não transformar `<KIROCREW_HOME>-venv` (sem versão) em link: o Crew trata essa pasta como
 fallback legado e não a renomeia, move ou converte.
@@ -177,7 +179,7 @@ crew-setup/
     ├── lib.sh                      # caminhos, detecção do ambiente, perfil, skills vinculadas
     ├── crew-check.sh               # diagnóstico conforme o perfil (só lê)
     ├── crew-setup.sh               # setup/restauração em 7 passos
-    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift)
+    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift, padrões)
     ├── linked-skills.txt           # skills que o setup restaura
     └── requirements-transcribe.txt # pacotes do perfil transcribe
 ```
@@ -204,9 +206,10 @@ wheel do pywhispercpp.
 | STT sumiu / não transcreve após update | o update recriou o venv e apagou o pywhispercpp | `crew-setup.sh` (passos 1-2) |
 | "perfil STT=gpu, mas não há GPU NVIDIA" | perfil não combina com a máquina | `crew-setup.sh --reconfigure` e escolher `cpu`, `transcribe` ou `off` |
 | "falta o CUDA toolkit (nvcc)" | `nvidia-cuda-toolkit` não instalado | `sudo apt install nvidia-cuda-toolkit`, ou perfil `cpu` |
-| STT roda, mas na CPU ("no GPU found") | build sem CUDA, `kirocrew-whisper.conf` ausente, ou o systemd não herdou o ldconfig | `crew-setup.sh` (passos 2-4; o passo 4 grava o `LD_PRELOAD` que resolve o caso do systemd) |
+| STT roda, mas na CPU ("no GPU found") | build sem CUDA, `kirocrew-whisper.conf` ausente, ou driver NVIDIA atualizado sem reboot (`nvidia-smi`: "Driver/library version mismatch") | `crew-setup.sh` (passos 2-3); reiniciar a máquina se o `nvidia-smi` reclamar |
+| Gateway em loop de SEGV logo após subir (`Fatal Python error: Segmentation fault` em `llama_cpp ... decode`) | `LD_PRELOAD` da libggml no override do systemd (conflito com o llama do Crew 0.14+) | `crew-setup.sh` (passo 4 remove); `sudo systemctl reset-failed kirocrew` antes do restart |
 | `ldconfig -p \| grep ggml` vazio | libs do whisper não registradas | `crew-setup.sh` (passo 3) |
-| `ERROR: ld.so: ... cannot be preloaded` em todo comando | `LD_PRELOAD` legado apontando para venv antigo | `crew-setup.sh` (passo 4 remove); no terminal aberto, `unset LD_PRELOAD` |
+| `ERROR: ld.so: ... cannot be preloaded` em todo comando | `LD_PRELOAD` legado no override ou no shell | `crew-setup.sh` (passo 4 remove); no terminal aberto, `unset LD_PRELOAD` |
 | TTS do dashboard com fonética de inglês | provider `piper` removido no 0.11; o fallback `system` sem voz definida | `crew-setup.sh` (passo 5: `system` + `voice_reply.system_voice`) |
 | `voice_reply.provider 'piper' was removed` no log | config antiga | idem acima |
 | Áudio indesejado no Telegram | `voice_reply.enabled` ou `telegram.voice_replies` = true | o `install.py` da voxlocal desliga os dois (passo 6) |
