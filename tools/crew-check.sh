@@ -264,6 +264,9 @@ _config_check() {  # chave esperado descrição
   if [[ "$actual" =~ ^[0-9]+\.0$ ]]; then
     actual_norm="${actual%.0}"
   fi
+  if [[ "$expected_norm" =~ ^[0-9]+\.0$ ]]; then
+    expected_norm="${expected_norm%.0}"
+  fi
   if [ "${actual_norm,,}" = "${expected_norm,,}" ]; then
     ok "$1 = $2 — $3"
   else
