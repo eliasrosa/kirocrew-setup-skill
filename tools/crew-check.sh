@@ -76,7 +76,14 @@ case "$GPU" in
 esac
 if [ -n "$CUDA_VER" ]; then ok "CUDA toolkit: $CUDA_VER"; fi
 if [ "$STT" = gpu ]; then
-  [ "$GPU" = nvidia ] || fail "Perfil STT=gpu, mas não há GPU NVIDIA ativa"
+  if [ "$GPU" != nvidia ]; then
+    if nvidia_needs_reboot; then
+      fail "Driver NVIDIA atualizado sem reboot (Driver/library version mismatch)"
+      suggest "Reiniciar a máquina e rodar crew-setup.sh"
+    else
+      fail "Perfil STT=gpu, mas não há GPU NVIDIA ativa"
+    fi
+  fi
   if [ -z "$CUDA_VER" ]; then
     fail "Perfil STT=gpu, mas falta o CUDA toolkit (nvcc) para compilar"
     suggest "sudo apt install nvidia-cuda-toolkit  (ou troque o perfil: crew-setup.sh --reconfigure)"
@@ -211,15 +218,10 @@ else
     fail "libggml-cuda fora do cache do ldconfig"
   fi
 fi
-if [ -f "$OVERRIDE_FILE" ] && grep -q 'LD_PRELOAD=.*libggml-cuda' "$OVERRIDE_FILE"; then
-  if [ "$STT" = gpu ]; then
-    # LD_PRELOAD é necessário para STT na GPU no systemd — o ldconfig sozinho não basta
-    # porque o systemd não herda o cache de forma confiável.
-    ok "LD_PRELOAD da libggml-cuda no systemd (necessário para STT na GPU)"
-  else
-    warn "LD_PRELOAD da libggml-cuda no systemd: desnecessário (STT=$STT)"
-    suggest "Rodar crew-setup.sh (passo 4 remove o LD_PRELOAD)"
-  fi
+if [ -f "$OVERRIDE_FILE" ] && grep -q 'LD_PRELOAD=.*libggml' "$OVERRIDE_FILE"; then
+  # O preload da ggml do pywhispercpp derruba o Crew 0.14+ (SEGV no embedding).
+  fail "LD_PRELOAD da libggml no systemd: derruba o gateway (SEGV no embedding do Crew 0.14+)"
+  suggest "Rodar crew-setup.sh (passo 4 remove o LD_PRELOAD)"
 fi
 
 # ── 8. Modelos do whisper ─────────────────────────────────────────────────────
@@ -354,7 +356,7 @@ elif systemctl is-active "$SERVICE" &>/dev/null; then
     ok "STT na GPU confirmado neste start"
   elif echo "$LINE" | grep -q "no GPU found"; then
     fail "STT caiu para CPU neste start ('no GPU found')"
-    suggest "Rodar crew-setup.sh; se persistir, plano B: crew-setup.sh --ld-preload"
+    suggest "Rodar crew-setup.sh; se persistir: ldconfig -p | grep libggml-cuda e nvidia-smi (driver sem reboot?)"
   else
     info "O whisper ainda não carregou neste start (carrega no 1º áudio ou alguns segundos após o start)"
   fi

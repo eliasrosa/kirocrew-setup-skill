@@ -70,7 +70,10 @@ KNOWN = [
      "trocar para 'auto' ou um id da lista (ver seção Modelos)"),
     (r"LD_PRELOAD cannot be preloaded", "warn",
      "LD_PRELOAD aponta para venv que não existe mais",
-     "rodar crew-setup.sh (o passo 4/7 remove o LD_PRELOAD legado)"),
+     "rodar crew-setup.sh (o passo 4/7 remove o LD_PRELOAD)"),
+    (r"Fatal Python error: Segmentation fault", "fail",
+     "gateway morreu com SEGV (com LD_PRELOAD da libggml: conflito com o llama do Crew 0.14+)",
+     "rodar crew-setup.sh (o passo 4/7 remove o LD_PRELOAD)"),
     (r"no GPU found", "fail",
      "STT caiu para CPU", "conferir o ldconfig e a libggml-cuda (crew-setup.sh passos 2-3)"),
     (r"voice_reply\.provider '([^']+)' was removed", "warn",
@@ -315,32 +318,17 @@ def audit_stale_paths() -> None:
     if env_preload and not Path(env_preload).exists():
         found = True
         warn(f"LD_PRELOAD do shell atual aponta para arquivo inexistente: {env_preload} → `unset LD_PRELOAD` ou abrir terminal novo")
-    # O LD_PRELOAD é NECESSÁRIO para STT=gpu no systemd — o ldconfig não basta.
-    # Só alertar se o path estiver errado (venv antigo), não pela existência.
+    # Qualquer LD_PRELOAD da ggml no override derruba o Crew 0.14+: o llama
+    # vendorizado do Crew passa a chamar a ggml do pywhispercpp e morre com SEGV.
     try:
         override_text = OVERRIDE_FILE.read_text()
     except OSError:
         override_text = ""
     preload_match = re.search(r'LD_PRELOAD=([^\s"]+|"[^"]*")', override_text)
-    if preload_match:
-        preload_path = preload_match.group(1).strip('"')
-        if not Path(preload_path).exists():
-            found = True
-            fail(f"{OVERRIDE_FILE} tem LD_PRELOAD apontando para {preload_path} que não existe → rodar crew-setup.sh (passo 4/7)")
-        elif "crew-venv-" in preload_path:
-            # Aceita tanto o symlink estável (crew-venv-current) quanto o venv atual (crew-venv-X.Y.Z)
-            uses_stable = "crew-venv-current" in preload_path
-            uses_current = current and current in preload_path
-            if not uses_stable and not uses_current:
-                found = True
-                fail(f"{OVERRIDE_FILE} tem LD_PRELOAD apontando para venv antigo: {preload_path} → rodar crew-setup.sh (passo 4/7)")
-            elif not uses_stable and uses_current:
-                # Funciona mas vai quebrar no próximo update
-                found = True
-                warn(f"{OVERRIDE_FILE} usa {current} com versão → vai ficar velho no próximo update; "
-                     "crew-setup.sh grava pelo caminho estável crew-venv-current")
-            # Se usa crew-venv-current, tudo ok
-        # Se existe e é válido, ok — não alertar
+    if preload_match and "libggml" in preload_match.group(1):
+        found = True
+        fail(f"{OVERRIDE_FILE} tem LD_PRELOAD={preload_match.group(1).strip(chr(34))} → derruba o gateway "
+             "(SEGV no embedding do Crew 0.14+); rodar crew-setup.sh (passo 4/7 remove)")
     if not found:
         ok("nenhuma referência a venv antigo")
 
