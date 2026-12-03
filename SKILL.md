@@ -117,6 +117,7 @@ O que é específico de cada skill fica nela (fonte única): o crew-setup só ch
 | Venv antigo | `crew-venv-<versão>` velho em systemd, ldconfig, `.bashrc`, config e agents; `LD_PRELOAD` legado |
 | Crash dumps | dumps com stack trace desde o start |
 | Drift de config | diff do `config.json` contra o snapshot anterior (`.data/config-baseline.json`) |
+| Padrões trocados no upgrade | `kirocrew config defaults`: chave tirada pelo upgrade e valor antigo não confirmado (`--keep` para manter, `--adopt` para o padrão novo) |
 
 5. **Fechar o ciclo (melhoria contínua):**
    - Linha "sem assinatura conhecida" que se repete vira entrada nova em `KNOWN` no `crew-audit.py`.
@@ -178,7 +179,7 @@ crew-setup/
     ├── lib.sh                      # caminhos, detecção do ambiente, perfil, skills vinculadas
     ├── crew-check.sh               # diagnóstico conforme o perfil (só lê)
     ├── crew-setup.sh               # setup/restauração em 7 passos
-    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift)
+    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift, padrões)
     ├── linked-skills.txt           # skills que o setup restaura
     └── requirements-transcribe.txt # pacotes do perfil transcribe
 ```

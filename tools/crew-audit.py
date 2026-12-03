@@ -391,6 +391,57 @@ def audit_drift(cfg: dict, save: bool) -> None:
         info(f"snapshot atualizado em {BASELINE}")
 
 
+# ── 6. Padrões trocados no upgrade (superseded defaults) ─────────────────────
+SUPERSEDED_DRIFT_RE = re.compile(r"^ℹ️\s+(?P<key>[\w.]+) is stored as ")
+SUPERSEDED_ADOPTED_RE = re.compile(
+    r"^ℹ️\s+(?P<key>[\w.]+): stored value (?P<val>\S+) was removed from config.json on upgrade")
+
+
+def _same(stored: object, shown: str) -> bool:
+    try:
+        return float(stored) == float(shown)  # 4 == 4.0
+    except (TypeError, ValueError):
+        return str(stored).lower() == shown.lower()  # False == false
+
+
+def audit_superseded(cfg: dict) -> None:
+    """Pergunta ao Crew (`kirocrew config defaults`) o que o upgrade mexeu.
+
+    O snapshot de drift só vê o que mudou desde a última auditoria; uma chave
+    tirada pelo upgrade antes da primeira auditoria, ou um valor antigo ainda não
+    confirmado, só aparece aqui.
+    """
+    section("Padrões trocados no upgrade (kirocrew config defaults)")
+    if not shutil.which("kirocrew"):
+        warn("kirocrew fora do PATH — pulei")
+        return
+    out = run(["kirocrew", "config", "defaults"])
+    if not out.strip():
+        warn("`kirocrew config defaults` não respondeu — pulei")
+        return
+    flat = flatten(cfg)
+    acked = pending = 0
+    for para in (b.strip() for b in out.split("\n\n")):
+        if para.startswith("✅ acknowledged"):
+            acked += 1
+        elif m := SUPERSEDED_ADOPTED_RE.match(para):
+            key, val = m["key"], m["val"]
+            if key in flat and _same(flat[key], val):
+                continue  # já restaurada
+            pending += 1
+            warn(f"{key}: o upgrade tirou o valor {val} → se era escolha sua: "
+                 f"`kirocrew config set {key} {val}` e `kirocrew config defaults --keep {key}`")
+        elif m := SUPERSEDED_DRIFT_RE.match(para):
+            key = m["key"]
+            pending += 1
+            warn(f"{key} = {flat.get(key)!r} é um padrão antigo não confirmado → "
+                 f"`kirocrew config defaults --keep {key}` (manter) ou `--adopt {key}` (padrão novo)")
+    if acked:
+        info(f"{acked} valor(es) antigo(s) confirmado(s) como escolha (--keep)")
+    if not pending:
+        ok("nada pendente")
+
+
 def notify(title: str, message: str, urgency: str = "normal") -> None:
     """Envia notificação desktop via notify-send (se disponível)."""
     if shutil.which("notify-send"):
@@ -432,6 +483,7 @@ def main() -> int:
     audit_crash_dumps()
     if cfg:
         audit_drift(cfg, save=not args.no_save)
+        audit_superseded(cfg)
 
     if not args.quiet:
         print("\n════════════════════════════════════════════════")

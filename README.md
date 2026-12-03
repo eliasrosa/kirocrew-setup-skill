@@ -88,6 +88,7 @@ Olha o que o diagnóstico de ambiente não vê:
 - Paths de venv antigo (`crew-venv-<versão>`) que sobraram em systemd, ldconfig, shell e config, e `LD_PRELOAD` legado
 - Crash dumps com stack trace
 - Drift de config: compara o `config.json` com o snapshot da auditoria anterior (`.data/config-baseline.json`, fora do git, segredos mascarados)
+- Padrões trocados no upgrade: lê `kirocrew config defaults` e avisa da chave que o upgrade tirou por ter um padrão antigo, e do valor antigo ainda não confirmado; o snapshot não vê isso quando aconteceu antes da primeira auditoria. Para manter o seu valor: `kirocrew config set <chave> <valor>` e `kirocrew config defaults --keep <chave>`
 
 Rode uma vez com o ambiente saudável para gravar o snapshot. No próximo update, a auditoria mostra exatamente quais chaves mudaram. `--no-save` audita sem atualizar o snapshot; `--since "2 hours ago"` muda a janela do log; `--quiet` só retorna o exit code e envia notificação desktop (útil para automação). Exit 1 quando há problema bloqueante.
 
@@ -145,7 +146,7 @@ crew-setup/
     ├── lib.sh                      # caminhos, detecção do ambiente, perfil, skills vinculadas
     ├── crew-check.sh               # diagnóstico conforme o perfil (só lê)
     ├── crew-setup.sh               # setup/restauração em 7 passos
-    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift)
+    ├── crew-audit.py               # auditoria pós-update (logs, modelos, paths, drift, padrões)
     ├── crew.sh                     # wrapper unificado (crew check|setup|audit)
     ├── crew-completion.bash        # autocomplete para bash
     ├── linked-skills.txt           # skills que o setup restaura
